@@ -139,10 +139,11 @@ export class ComputerControl {
       if (options.computer && !entry.computers?.includes(options.computer)) {
         const observers = entry.observedComputers ??= new Map<string, Set<string>>();
         const observed = observers.get(controlLeaseId);
-        // Bound client-supplied lease IDs. At capacity keep the machine protected until the owner hands back.
-        if (owned || (!observed && observers.size >= 64)) this.take(botId, options.computer);
+        // Bound client-supplied lease IDs: only the owner's own kind joins the hold, and an observer that no
+        // longer fits stays unregistered rather than widening the owner's hold with a machine it never took.
+        if (owned) this.take(botId, options.computer);
         else if (observed) observed.add(options.computer);
-        else observers.set(controlLeaseId, new Set([options.computer]));
+        else if (observers.size < 64) observers.set(controlLeaseId, new Set([options.computer]));
       }
       return { snapshot: this.snapshot(botId), owned, acquired: false,
         ...(entry.observedComputers?.has(controlLeaseId) && { observed: true as const }) };
@@ -189,6 +190,9 @@ export class ComputerControl {
     const entry = this.entries.get(botId);
     if (!entry || entry.heldSinceMs === null || entry.controlLeaseId !== controlLeaseId) {
       entry?.observedComputers?.delete(controlLeaseId);
+      // A viewer's close names no conversation, so the key this lease registered under may differ from the one
+      // the release resolved; a lease ID is unique, so retire its observation wherever it was recorded.
+      for (const other of this.entries.values()) other.observedComputers?.delete(controlLeaseId);
       return { snapshot: this.snapshot(botId), released: false };
     }
     this.drop(botId, entry);

@@ -442,17 +442,20 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   useEffect(() => {
     return window.ogb?.desktopViewer?.onState((viewer) => {
       if (viewer.open || !viewer.contextId) return;
-      const botId = viewer.contextId, release = viewerClosedRelease(botId);
-      if (release) void serverFetch(`/api/bots/${botId}/computer/control`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(release),
-      })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((snap) => {
-          if (snap) dispatch({ type: "computerControl", botId, held: snap.held === true, helpReason: snap.helpReason ?? null, help: parseComputerHelp(snap.help) });
+      const botId = viewer.contextId;
+      // Every open a viewer window of this bot still owed is released: an observer's record never displaced an owner's.
+      for (const release of viewerClosedRelease(botId)) {
+        void serverFetch(`/api/bots/${botId}/computer/control`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(release),
         })
-        .catch(() => {});
+          .then((res) => (res.ok ? res.json() : null))
+          .then((snap) => {
+            if (snap) dispatch({ type: "computerControl", botId, held: snap.held === true, helpReason: snap.helpReason ?? null, help: parseComputerHelp(snap.help) });
+          })
+          .catch(() => {});
+      }
       void serverFetch(`/api/bots/${botId}/computer/viewer-close`, {
         method: "POST",
         headers: { "content-type": "application/json" },

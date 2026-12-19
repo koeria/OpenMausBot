@@ -124,6 +124,28 @@ describe("computer control", () => {
     expect(control.heldComputer("b1")).toEqual(["vm", "boat"]);
   });
 
+  it("an observer past the registry's bound stays unrecorded instead of widening the owner's hold", () => {
+    const { control } = tracked();
+    control.acquireLease("b1", "owner", { computer: "vm" });
+    for (let i = 0; i < 64; i++) control.acquireLease("b1", `lease-${i}`, { computer: "boat" });
+    expect(control.acquireLease("b1", "lease-overflow", { computer: "boat" })).toMatchObject({ owned: false });
+    expect("observed" in control.acquireLease("b1", "lease-overflow", { computer: "boat" })).toBe(false);
+    control.releaseLease("b1", "owner");
+    expect(control.holdsBoat({ id: "b1", computer: "cloud", cloudBackend: "openai" })).toBe(false);
+  });
+
+  it("retires an observation recorded under another key when its lease is released from the bot's own key", () => {
+    const { control } = tracked();
+    control.acquireLease("team-key", "owner", { computer: "boat" });
+    control.acquireLease("team-key", "observer", { computer: "vm" });
+    expect(control.heldComputer("team-key")).toEqual(["boat", "vm"]);
+    // A viewer's close names no conversation, so the release resolves to the bot's own key, not the take's.
+    expect(control.releaseLease("b1", "observer").released).toBe(false);
+    expect(control.heldComputer("team-key")).toEqual(["boat"]);
+    control.releaseLease("team-key", "owner");
+    expect(control.heldComputer("team-key")).toBeUndefined();
+  });
+
   it("conditionally releases only the matching workspace lease", () => {
     const { control, changes } = tracked();
     const owner = "33e62f3a-89d9-4117-b48a-15f7deae3252";

@@ -33,21 +33,32 @@ type Request = (action: "take" | "release", controlLeaseId?: string) => Promise<
 /** Kept in sessionStorage, which a reload of the page keeps, so a viewer still gives back its own hold when a reload came
  * after its open or cut that open off. */
 const viewerLeaseKey = (botId: string) => `openmausbot.viewer-lease.${botId}`;
+function readViewerLeases(botId: string): string[] {
+  try { return JSON.parse(sessionStorage.getItem(viewerLeaseKey(botId)) ?? "[]") as string[]; } catch { /* no storage: no record */ }
+  return [];
+}
+/** Every open still waiting is kept, so a later observer's record cannot lose an earlier one's owned lease. */
 function recordViewerLease(botId: string, lease: string): void {
-  try { sessionStorage.setItem(viewerLeaseKey(botId), lease); } catch { /* no storage: no record */ }
+  try {
+    const leases = readViewerLeases(botId);
+    if (!leases.includes(lease)) leases.push(lease);
+    sessionStorage.setItem(viewerLeaseKey(botId), JSON.stringify(leases));
+  } catch { /* no storage: no record */ }
 }
 function forgetViewerLease(botId: string, lease: string): void {
   try {
-    if (sessionStorage.getItem(viewerLeaseKey(botId)) === lease) sessionStorage.removeItem(viewerLeaseKey(botId));
+    const leases = readViewerLeases(botId).filter((kept) => kept !== lease);
+    if (leases.length) sessionStorage.setItem(viewerLeaseKey(botId), JSON.stringify(leases));
+    else sessionStorage.removeItem(viewerLeaseKey(botId));
   } catch { /* no storage: no record */ }
 }
-export function viewerClosedRelease(botId: string): { action: "release"; controlLeaseId: string } | null {
-  let lease: string | null = null;
+export function viewerClosedRelease(botId: string): Array<{ action: "release"; controlLeaseId: string }> {
+  let leases: string[] = [];
   try {
-    lease = sessionStorage.getItem(viewerLeaseKey(botId));
+    leases = readViewerLeases(botId);
     sessionStorage.removeItem(viewerLeaseKey(botId));
   } catch { /* no storage: no record */ }
-  return lease ? { action: "release", controlLeaseId: lease } : null;
+  return leases.map((controlLeaseId) => ({ action: "release" as const, controlLeaseId }));
 }
 
 function releaseWhenClosed(tab: Window, release: () => void): void {
@@ -138,6 +149,8 @@ export function useComputerTakeover({ botId, session, held, request, viewerClose
   const lease = useRef<{ id: string; owner: boolean; viewerClose: string | null } | null>(null);
   const closeRef = useRef(viewerClose);
   closeRef.current = viewerClose;
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
 
   const end = useCallback(() => {
     setHere(false);
@@ -154,15 +167,23 @@ export function useComputerTakeover({ botId, session, held, request, viewerClose
   }, [botId, end]);
 
   const take = useCallback(async (expand = false) => {
+    const started = sessionRef.current;
     const id = newLeaseId();
     const snap = await request("take", id);
     if (!snap.held) throw new LocalizedPanelError("computer.err.confirmControl");
+    // The session moved while the take hung, so its cleanup already ran: this lease would otherwise sit
+    // unowned until the next change, so give it back at once instead of settling on the old view.
+    if (sessionRef.current !== started) {
+      post(`/api/bots/${botId}/computer/control`, { action: "release", controlLeaseId: id });
+      if (snap.owned && closeRef.current) post(closeRef.current, {});
+      return;
+    }
     lease.current = snap.owned || snap.observed
       ? { id, owner: !!snap.owned, viewerClose: snap.owned ? closeRef.current : null }
       : null;
     setHere(true);
     setExpanded(expand);
-  }, [request]);
+  }, [request, botId]);
 
   /** A hold this view took is found by its lease wherever it sits; without one, this hands back another viewer's hold. */
   const handBack = useCallback(async () => {
